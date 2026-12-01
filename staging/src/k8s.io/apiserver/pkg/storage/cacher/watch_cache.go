@@ -48,10 +48,10 @@ import (
 type watchCacheEvent struct {
 	Type            watch.EventType
 	Object          runtime.Object
-	ObjLabels       labels.Set
+	ObjLabels       labels.Labels
 	ObjFields       fields.Set
 	PrevObject      runtime.Object
-	PrevObjLabels   labels.Set
+	PrevObjLabels   labels.Labels
 	PrevObjFields   fields.Set
 	Key             string
 	ResourceVersion uint64
@@ -217,11 +217,12 @@ func (w *watchCache) processEvent(event watch.Event, resourceVersion uint64) err
 	if err != nil {
 		return err
 	}
+	elem.KVLabels = labels.NewKVSet(elem.Labels)
 
 	wcEvent := &watchCacheEvent{
 		Type:            event.Type,
 		Object:          elem.Object,
-		ObjLabels:       elem.Labels,
+		ObjLabels:       elem.MatchLabels(),
 		ObjFields:       elem.Fields,
 		Key:             key,
 		ResourceVersion: resourceVersion,
@@ -240,7 +241,7 @@ func (w *watchCache) processEvent(event watch.Event, resourceVersion uint64) err
 		}
 		if previous != nil {
 			wcEvent.PrevObject = previous.Object
-			wcEvent.PrevObjLabels = previous.Labels
+			wcEvent.PrevObjLabels = previous.MatchLabels()
 			wcEvent.PrevObjFields = previous.Fields
 		}
 
@@ -580,10 +581,11 @@ func (w *watchCache) Replace(objs []interface{}, resourceVersion string) error {
 			return err
 		}
 		toReplace = append(toReplace, &store.Element{
-			Key:    key,
-			Object: object,
-			Labels: objLabels,
-			Fields: objFields,
+			Key:      key,
+			Object:   object,
+			Labels:   objLabels,
+			KVLabels: labels.NewKVSet(objLabels),
+			Fields:   objFields,
 		})
 	}
 

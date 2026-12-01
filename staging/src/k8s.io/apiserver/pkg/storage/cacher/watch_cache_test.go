@@ -72,10 +72,11 @@ func makeTestPodDetails(name string, resourceVersion uint64, nodeName string, la
 
 func makeTestStoreElement(pod *v1.Pod) *store.Element {
 	return &store.Element{
-		Key:    "/prefix/ns/" + pod.Name,
-		Object: pod,
-		Labels: labels.Set(pod.Labels),
-		Fields: fields.Set{"spec.nodeName": pod.Spec.NodeName},
+		Key:      "/prefix/ns/" + pod.Name,
+		Object:   pod,
+		Labels:   labels.Set(pod.Labels),
+		KVLabels: labels.NewKVSet(pod.Labels),
+		Fields:   fields.Set{"spec.nodeName": pod.Spec.NodeName},
 	}
 }
 

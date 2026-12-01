@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -506,6 +507,10 @@ func TestRequirementConstructor(t *testing.T) {
 	}
 }
 
+func newInternalSelector(reqs ...Requirement) *internalSelector {
+	return &internalSelector{reqs: reqs}
+}
+
 func TestToString(t *testing.T) {
 	var req Requirement
 	toStringTests := []struct {
@@ -514,35 +519,35 @@ func TestToString(t *testing.T) {
 		Valid bool
 	}{
 
-		{&internalSelector{
+		{newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("abc", "def"), t),
 			getRequirement("y", selection.NotIn, sets.NewString("jkl"), t),
-			getRequirement("z", selection.Exists, nil, t)},
+			getRequirement("z", selection.Exists, nil, t)),
 			"x in (abc,def),y notin (jkl),z", true},
-		{&internalSelector{
+		{newInternalSelector(
 			getRequirement("x", selection.NotIn, sets.NewString("abc", "def"), t),
 			getRequirement("y", selection.NotEquals, sets.NewString("jkl"), t),
-			getRequirement("z", selection.DoesNotExist, nil, t)},
+			getRequirement("z", selection.DoesNotExist, nil, t)),
 			"x notin (abc,def),y!=jkl,!z", true},
-		{&internalSelector{
+		{newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("abc", "def"), t),
-			req}, // adding empty req for the trailing ','
+			req), // adding empty req for the trailing ','
 			"x in (abc,def),", false},
-		{&internalSelector{
+		{newInternalSelector(
 			getRequirement("x", selection.NotIn, sets.NewString("abc"), t),
 			getRequirement("y", selection.In, sets.NewString("jkl", "mno"), t),
-			getRequirement("z", selection.NotIn, sets.NewString(""), t)},
+			getRequirement("z", selection.NotIn, sets.NewString(""), t)),
 			"x notin (abc),y in (jkl,mno),z notin ()", true},
-		{&internalSelector{
+		{newInternalSelector(
 			getRequirement("x", selection.Equals, sets.NewString("abc"), t),
 			getRequirement("y", selection.DoubleEquals, sets.NewString("jkl"), t),
 			getRequirement("z", selection.NotEquals, sets.NewString("a"), t),
-			getRequirement("z", selection.Exists, nil, t)},
+			getRequirement("z", selection.Exists, nil, t)),
 			"x=abc,y==jkl,z!=a,z", true},
-		{&internalSelector{
+		{newInternalSelector(
 			getRequirement("x", selection.GreaterThan, sets.NewString("2"), t),
 			getRequirement("y", selection.LessThan, sets.NewString("8"), t),
-			getRequirement("z", selection.Exists, nil, t)},
+			getRequirement("z", selection.Exists, nil, t)),
 			"x>2,y<8,z", true},
 	}
 	for _, ts := range toStringTests {
@@ -561,38 +566,38 @@ func TestRequirementSelectorMatching(t *testing.T) {
 		Sel   Selector
 		Match bool
 	}{
-		{Set{"x": "foo", "y": "baz"}, &internalSelector{
+		{Set{"x": "foo", "y": "baz"}, newInternalSelector(
 			req,
-		}, false},
-		{Set{"x": "foo", "y": "baz"}, &internalSelector{
+		), false},
+		{Set{"x": "foo", "y": "baz"}, newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("foo"), t),
 			getRequirement("y", selection.NotIn, sets.NewString("alpha"), t),
-		}, true},
-		{Set{"x": "foo", "y": "baz"}, &internalSelector{
+		), true},
+		{Set{"x": "foo", "y": "baz"}, newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("foo"), t),
 			getRequirement("y", selection.In, sets.NewString("alpha"), t),
-		}, false},
-		{Set{"y": ""}, &internalSelector{
+		), false},
+		{Set{"y": ""}, newInternalSelector(
 			getRequirement("x", selection.NotIn, sets.NewString(""), t),
 			getRequirement("y", selection.Exists, nil, t),
-		}, true},
-		{Set{"y": ""}, &internalSelector{
+		), true},
+		{Set{"y": ""}, newInternalSelector(
 			getRequirement("x", selection.DoesNotExist, nil, t),
 			getRequirement("y", selection.Exists, nil, t),
-		}, true},
-		{Set{"y": ""}, &internalSelector{
+		), true},
+		{Set{"y": ""}, newInternalSelector(
 			getRequirement("x", selection.NotIn, sets.NewString(""), t),
 			getRequirement("y", selection.DoesNotExist, nil, t),
-		}, false},
-		{Set{"y": "baz"}, &internalSelector{
+		), false},
+		{Set{"y": "baz"}, newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString(""), t),
-		}, false},
-		{Set{"z": "2"}, &internalSelector{
+		), false},
+		{Set{"z": "2"}, newInternalSelector(
 			getRequirement("z", selection.GreaterThan, sets.NewString("1"), t),
-		}, true},
-		{Set{"z": "v2"}, &internalSelector{
+		), true},
+		{Set{"z": "v2"}, newInternalSelector(
 			getRequirement("z", selection.GreaterThan, sets.NewString("1"), t),
-		}, false},
+		), false},
 	}
 	for _, lsm := range labelSelectorMatchingTests {
 		if match := lsm.Sel.Matches(lsm.Set); match != lsm.Match {
@@ -609,97 +614,97 @@ func TestSetSelectorParser(t *testing.T) {
 		Valid bool
 	}{
 		{"", NewSelector(), true, true},
-		{"\rx", internalSelector{
+		{"\rx", newInternalSelector(
 			getRequirement("x", selection.Exists, nil, t),
-		}, true, true},
-		{"this-is-a-dns.domain.com/key-with-dash", internalSelector{
+		), true, true},
+		{"this-is-a-dns.domain.com/key-with-dash", newInternalSelector(
 			getRequirement("this-is-a-dns.domain.com/key-with-dash", selection.Exists, nil, t),
-		}, true, true},
-		{"this-is-another-dns.domain.com/key-with-dash in (so,what)", internalSelector{
+		), true, true},
+		{"this-is-another-dns.domain.com/key-with-dash in (so,what)", newInternalSelector(
 			getRequirement("this-is-another-dns.domain.com/key-with-dash", selection.In, sets.NewString("so", "what"), t),
-		}, true, true},
-		{"0.1.2.domain/99 notin (10.10.100.1, tick.tack.clock)", internalSelector{
+		), true, true},
+		{"0.1.2.domain/99 notin (10.10.100.1, tick.tack.clock)", newInternalSelector(
 			getRequirement("0.1.2.domain/99", selection.NotIn, sets.NewString("10.10.100.1", "tick.tack.clock"), t),
-		}, true, true},
-		{"foo  in	 (abc)", internalSelector{
+		), true, true},
+		{"foo  in	 (abc)", newInternalSelector(
 			getRequirement("foo", selection.In, sets.NewString("abc"), t),
-		}, true, true},
-		{"x notin\n (abc)", internalSelector{
+		), true, true},
+		{"x notin\n (abc)", newInternalSelector(
 			getRequirement("x", selection.NotIn, sets.NewString("abc"), t),
-		}, true, true},
-		{"x  notin	\t	(abc,def)", internalSelector{
+		), true, true},
+		{"x  notin	\t	(abc,def)", newInternalSelector(
 			getRequirement("x", selection.NotIn, sets.NewString("abc", "def"), t),
-		}, true, true},
-		{"x in (abc,def)", internalSelector{
+		), true, true},
+		{"x in (abc,def)", newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("abc", "def"), t),
-		}, true, true},
-		{"x in (abc,)", internalSelector{
+		), true, true},
+		{"x in (abc,)", newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("abc", ""), t),
-		}, true, true},
-		{"x in (abc,abc)", internalSelector{
+		), true, true},
+		{"x in (abc,abc)", newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("abc"), t),
-		}, true, true},
-		{"x in ()", internalSelector{
+		), true, true},
+		{"x in ()", newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString(""), t),
-		}, true, true},
-		{"x in (a,,)", internalSelector{
+		), true, true},
+		{"x in (a,,)", newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("a", ""), t),
-		}, true, true},
-		{"x in (a,,,)", internalSelector{
+		), true, true},
+		{"x in (a,,,)", newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("a", ""), t),
-		}, true, true},
-		{"x in (a,,,,,,)", internalSelector{
+		), true, true},
+		{"x in (a,,,,,,)", newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("a", ""), t),
-		}, true, true},
-		{"x in (a,,a,,a,,a,,)", internalSelector{
+		), true, true},
+		{"x in (a,,a,,a,,a,,)", newInternalSelector(
 			getRequirement("x", selection.In, sets.NewString("a", ""), t),
-		}, true, true},
-		{"x notin (abc,,def),bar,z in (),w", internalSelector{
+		), true, true},
+		{"x notin (abc,,def),bar,z in (),w", newInternalSelector(
 			getRequirement("bar", selection.Exists, nil, t),
 			getRequirement("w", selection.Exists, nil, t),
 			getRequirement("x", selection.NotIn, sets.NewString("abc", "", "def"), t),
 			getRequirement("z", selection.In, sets.NewString(""), t),
-		}, true, true},
-		{"x,y in (a)", internalSelector{
+		), true, true},
+		{"x,y in (a)", newInternalSelector(
 			getRequirement("y", selection.In, sets.NewString("a"), t),
 			getRequirement("x", selection.Exists, nil, t),
-		}, false, true},
-		{"x=a", internalSelector{
+		), false, true},
+		{"x=a", newInternalSelector(
 			getRequirement("x", selection.Equals, sets.NewString("a"), t),
-		}, true, true},
-		{"x>1", internalSelector{
+		), true, true},
+		{"x>1", newInternalSelector(
 			getRequirement("x", selection.GreaterThan, sets.NewString("1"), t),
-		}, true, true},
-		{"x<7", internalSelector{
+		), true, true},
+		{"x<7", newInternalSelector(
 			getRequirement("x", selection.LessThan, sets.NewString("7"), t),
-		}, true, true},
-		{"x=a,y!=b", internalSelector{
+		), true, true},
+		{"x=a,y!=b", newInternalSelector(
 			getRequirement("x", selection.Equals, sets.NewString("a"), t),
 			getRequirement("y", selection.NotEquals, sets.NewString("b"), t),
-		}, true, true},
-		{"x=a,y!=b,z in (h,i,j)", internalSelector{
+		), true, true},
+		{"x=a,y!=b,z in (h,i,j)", newInternalSelector(
 			getRequirement("x", selection.Equals, sets.NewString("a"), t),
 			getRequirement("y", selection.NotEquals, sets.NewString("b"), t),
 			getRequirement("z", selection.In, sets.NewString("h", "i", "j"), t),
-		}, true, true},
-		{"x=a||y=b", internalSelector{}, false, false},
+		), true, true},
+		{"x=a||y=b", newInternalSelector(), false, false},
 		{"x,,y", nil, true, false},
 		{",x,y", nil, true, false},
 		{"x nott in (y)", nil, true, false},
-		{"x notin ( )", internalSelector{
+		{"x notin ( )", newInternalSelector(
 			getRequirement("x", selection.NotIn, sets.NewString(""), t),
-		}, true, true},
-		{"x notin (, a)", internalSelector{
+		), true, true},
+		{"x notin (, a)", newInternalSelector(
 			getRequirement("x", selection.NotIn, sets.NewString("", "a"), t),
-		}, true, true},
+		), true, true},
 		{"a in (xyz),", nil, true, false},
 		{"a in (xyz)b notin ()", nil, true, false},
-		{"a ", internalSelector{
+		{"a ", newInternalSelector(
 			getRequirement("a", selection.Exists, nil, t),
-		}, true, true},
-		{"a in (x,y,notin, z,in)", internalSelector{
+		), true, true},
+		{"a in (x,y,notin, z,in)", newInternalSelector(
 			getRequirement("a", selection.In, sets.NewString("in", "notin", "x", "y", "z"), t),
-		}, true, true}, // operator 'in' inside list of identifiers
+		), true, true}, // operator 'in' inside list of identifiers
 		{"a in (xyz abc)", nil, false, false}, // no comma
 		{"a notin(", nil, true, false},        // bad formed
 		{"a (", nil, false, false},            // cpar
@@ -737,22 +742,22 @@ func TestAdd(t *testing.T) {
 	}{
 		{
 			"keyInOperator",
-			internalSelector{},
+			newInternalSelector(),
 			"key",
 			selection.In,
 			[]string{"value"},
-			internalSelector{Requirement{"key", selection.In, []string{"value"}}},
+			newInternalSelector(Requirement{"key", selection.In, []string{"value"}}),
 		},
 		{
 			"keyEqualsOperator",
-			internalSelector{Requirement{"key", selection.In, []string{"value"}}},
+			newInternalSelector(Requirement{"key", selection.In, []string{"value"}}),
 			"key2",
 			selection.Equals,
 			[]string{"value2"},
-			internalSelector{
+			newInternalSelector(
 				Requirement{"key", selection.In, []string{"value"}},
 				Requirement{"key2", selection.Equals, []string{"value2"}},
-			},
+			),
 		},
 	}
 	for _, ts := range testCases {
@@ -893,55 +898,55 @@ func TestRequiresExactMatch(t *testing.T) {
 	}{
 		{
 			name:          "keyInOperatorExactMatch",
-			sel:           internalSelector{Requirement{"key", selection.In, []string{"value"}}},
+			sel:           newInternalSelector(Requirement{"key", selection.In, []string{"value"}}),
 			label:         "key",
 			expectedFound: true,
 			expectedValue: "value",
 		},
 		{
 			name:          "keyInOperatorNotExactMatch",
-			sel:           internalSelector{Requirement{"key", selection.In, []string{"value", "value2"}}},
+			sel:           newInternalSelector(Requirement{"key", selection.In, []string{"value", "value2"}}),
 			label:         "key",
 			expectedFound: false,
 			expectedValue: "",
 		},
 		{
 			name: "keyInOperatorNotExactMatch",
-			sel: internalSelector{
+			sel: newInternalSelector(
 				Requirement{"key", selection.In, []string{"value", "value1"}},
 				Requirement{"key2", selection.In, []string{"value2"}},
-			},
+			),
 			label:         "key2",
 			expectedFound: true,
 			expectedValue: "value2",
 		},
 		{
 			name:          "keyEqualOperatorExactMatch",
-			sel:           internalSelector{Requirement{"key", selection.Equals, []string{"value"}}},
+			sel:           newInternalSelector(Requirement{"key", selection.Equals, []string{"value"}}),
 			label:         "key",
 			expectedFound: true,
 			expectedValue: "value",
 		},
 		{
 			name:          "keyDoubleEqualOperatorExactMatch",
-			sel:           internalSelector{Requirement{"key", selection.DoubleEquals, []string{"value"}}},
+			sel:           newInternalSelector(Requirement{"key", selection.DoubleEquals, []string{"value"}}),
 			label:         "key",
 			expectedFound: true,
 			expectedValue: "value",
 		},
 		{
 			name:          "keyNotEqualOperatorExactMatch",
-			sel:           internalSelector{Requirement{"key", selection.NotEquals, []string{"value"}}},
+			sel:           newInternalSelector(Requirement{"key", selection.NotEquals, []string{"value"}}),
 			label:         "key",
 			expectedFound: false,
 			expectedValue: "",
 		},
 		{
 			name: "keyEqualOperatorExactMatchFirst",
-			sel: internalSelector{
+			sel: newInternalSelector(
 				Requirement{"key", selection.In, []string{"value"}},
 				Requirement{"key2", selection.In, []string{"value2"}},
-			},
+			),
 			label:         "key",
 			expectedFound: true,
 			expectedValue: "value",
@@ -965,19 +970,19 @@ func TestValidatedSelectorFromSet(t *testing.T) {
 	tests := []struct {
 		name             string
 		input            Set
-		expectedSelector internalSelector
+		expectedSelector *internalSelector
 		expectedError    field.ErrorList
 	}{
 		{
 			name:  "Simple Set, no error",
 			input: Set{"key": "val"},
-			expectedSelector: internalSelector{
+			expectedSelector: newInternalSelector(
 				Requirement{
 					key:       "key",
 					operator:  selection.Equals,
 					strValues: []string{"val"},
 				},
-			},
+			),
 		},
 		{
 			name:  "Invalid Set, value too long",
@@ -1223,5 +1228,236 @@ func TestMatchesNothing(t *testing.T) {
 func expectMatchNothing(t *testing.T, selector Selector, want bool) {
 	if MatchesNothing(selector) != want {
 		t.Errorf("Wanted %s to MatchNothing '%t', but it did not.\n", selector, want)
+	}
+}
+
+func TestKVSet(t *testing.T) {
+	var nilKV *KVSet
+	if nilKV.Has("a") || nilKV.Get("a") != "" || nilKV.String() != "" {
+		t.Fatalf("nil KVSet should behave as empty")
+	}
+	if _, ok := nilKV.Lookup("a"); ok {
+		t.Fatalf("nil KVSet Lookup should return false")
+	}
+
+	empty := NewKVSet(nil)
+	if empty != NewKVSet(map[string]string{}) {
+		t.Fatalf("empty KVSets should share singleton")
+	}
+
+	kvs := NewKVSet(map[string]string{"app": "web", "env": "prod", "empty": ""})
+	if !kvs.Has("app") || !kvs.Has("empty") || kvs.Has("missing") {
+		t.Fatalf("unexpected Has results")
+	}
+	if kvs.Get("app") != "web" || kvs.Get("empty") != "" || kvs.Get("missing") != "" {
+		t.Fatalf("unexpected Get results")
+	}
+	if v, ok := kvs.Lookup("empty"); !ok || v != "" {
+		t.Fatalf("Lookup(empty) = (%q, %v), want (\"\", true)", v, ok)
+	}
+	if got := kvs.String(); got != "app=web,empty=,env=prod" {
+		t.Fatalf("String() = %q, want %q", got, "app=web,empty=,env=prod")
+	}
+}
+
+func TestCompiledSelectorEquivalence(t *testing.T) {
+	candidates := []Set{
+		nil,
+		{},
+		{"app": "web", "env": "prod", "tier": "frontend", "replicas": "5"},
+		{"app": "web", "env": "staging", "tier": "backend", "replicas": "1"},
+		{"app": "api", "env": "prod", "deprecated": "true", "replicas": "10"},
+		{"app": "web", "env": "", "replicas": "not-an-int"},
+		{"app": "web", "env": "v15"},
+	}
+
+	largeInVals := make([]string, 32)
+	for i := range largeInVals {
+		largeInVals[i] = fmt.Sprintf("v%02d", i)
+	}
+	largeInSel := fmt.Sprintf("app=web,env in (%s)", strings.Join(largeInVals, ","))
+	largeNotInSel := fmt.Sprintf("app=web,env notin (%s)", strings.Join(largeInVals, ","))
+
+	selectors := []string{
+		"",
+		"app=web",
+		"app==web,env=prod",
+		"app=web,app=api",  // conflicting equalities
+		"app=web,app=web",  // duplicate equalities
+		"app=web,app!=web", // contradiction
+		"app,!app",         // contradiction
+		"env in (prod,staging),env in (staging,dev)",
+		"env in (prod,staging),env notin (staging)",
+		"env in (prod),env notin (prod)", // contradiction
+		"env in ()",                      // empty string value
+		"env notin ()",                   // exclude empty string
+		"app,!deprecated,tier in (frontend,backend),env notin (dev)",
+		"replicas>2,replicas<10",
+		"!replicas,replicas>2", // numeric + DoesNotExist contradiction
+		"app=web,replicas>2",
+		largeInSel,
+		largeNotInSel,
+	}
+
+	for _, expr := range selectors {
+		t.Run(expr, func(t *testing.T) {
+			sel, err := Parse(expr)
+			if err != nil {
+				t.Fatalf("Parse(%q) failed: %v", expr, err)
+			}
+			// Reference selector with its raw requirements evaluated directly.
+			reqs, _ := sel.Requirements()
+
+			for _, cand := range candidates {
+				want := true
+				for i := range reqs {
+					if !reqs[i].Matches(cand) {
+						want = false
+						break
+					}
+				}
+
+				kvCand := NewKVSet(cand)
+
+				// Fresh selector: exercises uncompiled Set path (calls 1..compileAfterUses-1)
+				// and compiled Set MatchLookup path (call >= compileAfterUses).
+				freshSel, _ := Parse(expr)
+				for call := 0; call < compileAfterUses+2; call++ {
+					if got := freshSel.Matches(cand); got != want {
+						t.Fatalf("call %d Set.Matches(%v) = %v, want %v", call, cand, got, want)
+					}
+				}
+
+				// Compiled KVSet fast path.
+				if got := sel.Matches(kvCand); got != want {
+					t.Fatalf("KVSet.Matches(%v) = %v, want %v", cand, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSelectorConcurrentMatches(t *testing.T) {
+	sel, err := Parse("app=web,env in (prod,staging),!deprecated,replicas>1")
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	uncompiledCopy := sel.DeepCopySelector()
+
+	hitSet := Set{"app": "web", "env": "prod", "replicas": "3"}
+	missSet := Set{"app": "api", "env": "prod", "replicas": "3"}
+	hitKV := NewKVSet(hitSet)
+	missKV := NewKVSet(missSet)
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				if !sel.Matches(hitSet) || sel.Matches(missSet) {
+					t.Errorf("unexpected Set match result")
+				}
+				if !sel.Matches(hitKV) || sel.Matches(missKV) {
+					t.Errorf("unexpected KVSet match result")
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Compilation state must not affect cmp.Equal between selectors.
+	if diff := cmp.Diff(uncompiledCopy, sel); diff != "" {
+		t.Fatalf("cmp.Diff(uncompiled, compiled) mismatch:\n%s", diff)
+	}
+}
+
+func BenchmarkSelectorMatches(b *testing.B) {
+	podLabels := make(Set, 16)
+	for i := range 14 {
+		podLabels[fmt.Sprintf("label-%02d", i)] = fmt.Sprintf("val-%02d", i)
+	}
+	podLabels["app"] = "web"
+	podLabels["env"] = "prod"
+	podKV := NewKVSet(podLabels)
+
+	missLabels := make(Set, 16)
+	for k, v := range podLabels {
+		missLabels[k] = v
+	}
+	missLabels["app"] = "api"
+	missKV := NewKVSet(missLabels)
+
+	eqSel, _ := Parse("app=web,env=prod")
+	mixedSel, _ := Parse("app=web,env in (prod,staging),label-00,!deprecated")
+
+	largeVals := make([]string, 32)
+	for i := range largeVals {
+		largeVals[i] = fmt.Sprintf("v%02d", i)
+	}
+	largeVals[31] = "prod"
+	largeInSel, _ := Parse(fmt.Sprintf("app=web,env in (%s)", strings.Join(largeVals, ",")))
+
+	// Realistic DNS-prefixed Kubernetes label keys (22-37 bytes).
+	dnsLabels := make(Set, 16)
+	for i := range 12 {
+		dnsLabels[fmt.Sprintf("example.kubernetes.io/label-%02d", i)] = fmt.Sprintf("val-%02d", i)
+	}
+	dnsLabels["app.kubernetes.io/name"] = "web"
+	dnsLabels["app.kubernetes.io/component"] = "frontend"
+	dnsLabels["topology.kubernetes.io/zone"] = "us-west1-a"
+	dnsLabels["kubernetes.io/hostname"] = "node-01"
+	dnsKV := NewKVSet(dnsLabels)
+
+	dnsMissLabels := make(Set, 16)
+	for k, v := range dnsLabels {
+		dnsMissLabels[k] = v
+	}
+	delete(dnsMissLabels, "topology.kubernetes.io/zone")
+	dnsMissKV := NewKVSet(dnsMissLabels)
+
+	dnsMixedSel, _ := Parse("app.kubernetes.io/name=web,topology.kubernetes.io/zone in (us-west1-a,us-west1-b),kubernetes.io/hostname,!node-role.kubernetes.io/control-plane")
+	dnsExistsSel, _ := Parse("kubernetes.io/hostname,topology.kubernetes.io/zone,!node-role.kubernetes.io/control-plane")
+
+	cases := []struct {
+		name string
+		sel  Selector
+		ls   Labels
+		want bool
+	}{
+		{"EqHit/Set", eqSel, podLabels, true},
+		{"EqHit/KVSet", eqSel, podKV, true},
+		{"EqMiss/Set", eqSel, missLabels, false},
+		{"EqMiss/KVSet", eqSel, missKV, false},
+		{"MixedHit/Set", mixedSel, podLabels, true},
+		{"MixedHit/KVSet", mixedSel, podKV, true},
+		{"MixedMiss/Set", mixedSel, missLabels, false},
+		{"MixedMiss/KVSet", mixedSel, missKV, false},
+		{"LargeInHit/Set", largeInSel, podLabels, true},
+		{"LargeInHit/KVSet", largeInSel, podKV, true},
+		{"DNSMixedHit/Set", dnsMixedSel, dnsLabels, true},
+		{"DNSMixedHit/KVSet", dnsMixedSel, dnsKV, true},
+		{"DNSMixedMiss/Set", dnsMixedSel, dnsMissLabels, false},
+		{"DNSMixedMiss/KVSet", dnsMixedSel, dnsMissKV, false},
+		{"DNSExistsHit/Set", dnsExistsSel, dnsLabels, true},
+		{"DNSExistsHit/KVSet", dnsExistsSel, dnsKV, true},
+		{"DNSExistsMiss/Set", dnsExistsSel, dnsMissLabels, false},
+		{"DNSExistsMiss/KVSet", dnsExistsSel, dnsMissKV, false},
+	}
+
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			// Warm up lazy compilation before timing steady-state matching.
+			for range compileAfterUses {
+				tc.sel.Matches(tc.ls)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if got := tc.sel.Matches(tc.ls); got != tc.want {
+					b.Fatalf("Matches() = %v, want %v", got, tc.want)
+				}
+			}
+		})
 	}
 }

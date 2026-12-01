@@ -1177,7 +1177,7 @@ func (c *Cacher) GetList(ctx context.Context, key string, opts storage.ListOptio
 				hasMoreListItems = true
 				break
 			}
-			if !opts.Predicate.MatchesObjectAttributes(elem.Labels, elem.Fields) {
+			if !opts.Predicate.MatchesObjectLabels(elem.MatchLabels(), elem.Fields) {
 				continue
 			}
 			shardMatch, err := opts.Predicate.MatchesSharding(elem.Object)
@@ -1683,7 +1683,7 @@ func newWatchEventFilter(prefix string, opts storage.ListOptions, groupResource 
 	}
 }
 
-func (f *watchEventFilter) filterWithAttrsAndPrefix(objKey string, label labels.Set, field fields.Set, obj runtime.Object) bool {
+func (f *watchEventFilter) filterWithAttrsAndPrefix(objKey string, label labels.Labels, field fields.Set, obj runtime.Object) bool {
 	if f.opts.Recursive {
 		if !key.HasPathPrefix(objKey, f.prefix) {
 			return false
@@ -1691,7 +1691,7 @@ func (f *watchEventFilter) filterWithAttrsAndPrefix(objKey string, label labels.
 	} else if objKey != f.prefix {
 		return false
 	}
-	if !f.opts.Predicate.MatchesObjectAttributes(label, field) {
+	if !f.opts.Predicate.MatchesObjectLabels(label, field) {
 		return false
 	}
 	matches, err := f.opts.Predicate.MatchesSharding(obj)

@@ -102,7 +102,7 @@ func storeElementToWatchCacheEvent(elem *store.Element, resourceVersion uint64) 
 	return &watchCacheEvent{
 		Type:            watch.Added,
 		Object:          elem.Object,
-		ObjLabels:       elem.Labels,
+		ObjLabels:       elem.MatchLabels(),
 		ObjFields:       elem.Fields,
 		Key:             elem.Key,
 		ResourceVersion: resourceVersion,

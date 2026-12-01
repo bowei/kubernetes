@@ -110,6 +110,13 @@ func (s *SelectionPredicate) Matches(obj runtime.Object) (bool, error) {
 // MatchesObjectAttributes returns true if the given labels and fields
 // match s.Label and s.Field.
 func (s *SelectionPredicate) MatchesObjectAttributes(l labels.Set, f fields.Set) bool {
+	return s.MatchesObjectLabels(l, f)
+}
+
+// MatchesObjectLabels returns true if the given labels and fields
+// match s.Label and s.Field. Pass a *labels.KVSet to enable signature-gated
+// matching when objects are matched against many selectors.
+func (s *SelectionPredicate) MatchesObjectLabels(l labels.Labels, f fields.Set) bool {
 	if s.labelFieldEmpty() {
 		return true
 	}

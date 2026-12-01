@@ -122,10 +122,19 @@ func (r prefixRange) Count() int {
 // in different List/Watch requests), in the underlying store we are
 // keeping structs (key, object, labels, fields).
 type Element struct {
-	Key    string
-	Object runtime.Object
-	Labels labels.Set
-	Fields fields.Set
+	Key      string
+	Object   runtime.Object
+	Labels   labels.Set
+	KVLabels *labels.KVSet
+	Fields   fields.Set
+}
+
+// MatchLabels returns the pre-built KVSet when present, falling back to Labels.
+func (e *Element) MatchLabels() labels.Labels {
+	if e.KVLabels != nil {
+		return e.KVLabels
+	}
+	return e.Labels
 }
 
 func ElementKey(obj interface{}) (string, error) {

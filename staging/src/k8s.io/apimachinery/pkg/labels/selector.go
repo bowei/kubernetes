@@ -22,10 +22,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"k8s.io/klog/v2"
 
 	"k8s.io/apimachinery/pkg/api/validate/content"
+	"k8s.io/apimachinery/pkg/labels/internal/kvec/kv"
+	"k8s.io/apimachinery/pkg/labels/internal/kvec/pred"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -89,8 +92,9 @@ type Selector interface {
 	RequiresExactMatch(label string) (value string, found bool)
 }
 
-// Sharing this saves 1 alloc per use; this is safe because it's immutable.
-var sharedEverythingSelector Selector = internalSelector{}
+// Sharing this saves 1 alloc per use; this is safe because empty selectors
+// short-circuit before touching compilation state.
+var sharedEverythingSelector Selector = &internalSelector{}
 
 // Everything returns a selector that matches all labels.
 func Everything() Selector {
@@ -126,25 +130,165 @@ func MatchesNothing(selector Selector) bool {
 	return selector == sharedNothingSelector
 }
 
-// NewSelector returns a nil selector
+// NewSelector returns an empty selector.
 func NewSelector() Selector {
-	return internalSelector(nil)
+	return &internalSelector{}
 }
 
-type internalSelector []Requirement
+// compileAfterUses is the number of generic Labels matches before a selector
+// pays pred.Build's setup cost, avoiding regression on single-use selectors.
+// KVSet callers compile immediately to hit the signature gate.
+const compileAfterUses = 4
 
-func (s internalSelector) DeepCopy() internalSelector {
+type numericReq struct {
+	key   kv.Key
+	op    selection.Operator
+	value int64
+}
+
+type compiledPred struct {
+	pred          *pred.Predicate
+	numeric       []numericReq
+	unsatisfiable bool
+}
+
+func compileRequirements(reqs []Requirement) *compiledPred {
+	b := pred.NewPredicateBuilder()
+	var numeric []numericReq
+
+	for i := range reqs {
+		r := &reqs[i]
+		switch r.operator {
+		case selection.Equals, selection.DoubleEquals, selection.In:
+			// ValueIn instead of Has: Has overwrites duplicate keys, whereas
+			// Kubernetes treats conflicting equalities (a=1,a=2) as unsatisfiable.
+			// Build still demotes singleton ValueIn sets into the eq KV.
+			b.ValueIn(r.key, r.strValues)
+		case selection.NotEquals, selection.NotIn:
+			b.ValueNotIn(r.key, r.strValues)
+		case selection.Exists:
+			b.Key(r.key)
+		case selection.DoesNotExist:
+			b.NoKey(r.key)
+		case selection.GreaterThan, selection.LessThan:
+			if len(r.strValues) != 1 {
+				return &compiledPred{unsatisfiable: true}
+			}
+			v, err := strconv.ParseInt(r.strValues[0], 10, 64)
+			if err != nil {
+				return &compiledPred{unsatisfiable: true}
+			}
+			// Implies key existence: catches !k,k>1 as unsatisfiable and gates
+			// missing keys on ksig before numeric parsing.
+			b.Key(r.key)
+			numeric = append(numeric, numericReq{key: kv.NewKey(r.key), op: r.operator, value: v})
+		default:
+			return &compiledPred{unsatisfiable: true}
+		}
+	}
+
+	p := b.Build()
+	return &compiledPred{
+		pred:          p,
+		numeric:       numeric,
+		unsatisfiable: p.Unsatisfiable(),
+	}
+}
+
+func matchNumericValue(n numericReq, val string) bool {
+	lsValue, err := strconv.ParseInt(val, 10, 64)
+	if err != nil {
+		//nolint:logcheck // Extending the API is not worth it for contextual, structured logging of this.
+		klog.V(10).InfoS("ParseInt failed", "value", val, "err", err)
+		return false
+	}
+	return (n.op == selection.GreaterThan && lsValue > n.value) || (n.op == selection.LessThan && lsValue < n.value)
+}
+
+func (c *compiledPred) matchKV(kvSet *kv.KV) bool {
+	if c.unsatisfiable {
+		return false
+	}
+	if !c.pred.Match(kvSet) {
+		return false
+	}
+	for i := range c.numeric {
+		val, exists := kvSet.GetKey(c.numeric[i].key)
+		if !exists || !matchNumericValue(c.numeric[i], val) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *compiledPred) matchLookup(l Labels) bool {
+	if c.unsatisfiable {
+		return false
+	}
+	if !c.pred.MatchLookup(l) {
+		return false
+	}
+	for i := range c.numeric {
+		val, exists := l.Lookup(c.numeric[i].key.String())
+		if !exists || !matchNumericValue(c.numeric[i], val) {
+			return false
+		}
+	}
+	return true
+}
+
+type internalSelector struct {
+	reqs     []Requirement
+	uses     atomic.Uint32
+	compiled atomic.Pointer[compiledPred]
+}
+
+func (s *internalSelector) getOrCompile() *compiledPred {
+	if c := s.compiled.Load(); c != nil {
+		return c
+	}
+	c := compileRequirements(s.reqs)
+	if s.compiled.CompareAndSwap(nil, c) {
+		return c
+	}
+	return s.compiled.Load()
+}
+
+// Equal reports whether s and x hold the same requirements, ignoring cached
+// compilation state so go-cmp compares Selectors deterministically.
+func (s *internalSelector) Equal(x *internalSelector) bool {
+	if s == x {
+		return true
+	}
+	if s == nil || x == nil {
+		return false
+	}
+	if len(s.reqs) != len(x.reqs) {
+		return false
+	}
+	for i := range s.reqs {
+		if !s.reqs[i].Equal(x.reqs[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *internalSelector) DeepCopy() *internalSelector {
 	if s == nil {
 		return nil
 	}
-	result := make([]Requirement, len(s))
-	for i := range s {
-		s[i].DeepCopyInto(&result[i])
+	if s.reqs == nil {
+		return &internalSelector{}
 	}
-	return result
+	result := make([]Requirement, len(s.reqs))
+	for i := range s.reqs {
+		s.reqs[i].DeepCopyInto(&result[i])
+	}
+	return &internalSelector{reqs: result}
 }
 
-func (s internalSelector) DeepCopySelector() Selector {
+func (s *internalSelector) DeepCopySelector() Selector {
 	return s.DeepCopy()
 }
 
@@ -334,11 +478,11 @@ func (r Requirement) Equal(x Requirement) bool {
 }
 
 // Empty returns true if the internalSelector doesn't restrict selection space
-func (s internalSelector) Empty() bool {
+func (s *internalSelector) Empty() bool {
 	if s == nil {
 		return true
 	}
-	return len(s) == 0
+	return len(s.reqs) == 0
 }
 
 // String returns a human-readable string that represents this
@@ -408,47 +552,81 @@ func safeSort(in []string) []string {
 }
 
 // Add adds requirements to the selector. It copies the current selector returning a new one
-func (s internalSelector) Add(reqs ...Requirement) Selector {
-	ret := make(internalSelector, 0, len(s)+len(reqs))
-	ret = append(ret, s...)
+func (s *internalSelector) Add(reqs ...Requirement) Selector {
+	var existing []Requirement
+	if s != nil {
+		existing = s.reqs
+	}
+	ret := make([]Requirement, 0, len(existing)+len(reqs))
+	ret = append(ret, existing...)
 	ret = append(ret, reqs...)
 	sort.Sort(ByKey(ret))
-	return ret
+	return &internalSelector{reqs: ret}
 }
 
 // Matches for a internalSelector returns true if all
 // its Requirements match the input Labels. If any
 // Requirement does not match, false is returned.
-func (s internalSelector) Matches(l Labels) bool {
-	for ix := range s {
-		if matches := s[ix].Matches(l); !matches {
+func (s *internalSelector) Matches(l Labels) bool {
+	if s == nil || len(s.reqs) == 0 {
+		return true
+	}
+
+	if c := s.compiled.Load(); c != nil {
+		if kl, ok := l.(kvLabels); ok {
+			return c.matchKV(kl.kvec())
+		}
+		return c.matchLookup(l)
+	}
+
+	if kl, ok := l.(kvLabels); ok {
+		return s.getOrCompile().matchKV(kl.kvec())
+	}
+
+	if s.uses.Add(1) >= compileAfterUses {
+		return s.getOrCompile().matchLookup(l)
+	}
+
+	for ix := range s.reqs {
+		if matches := s.reqs[ix].Matches(l); !matches {
 			return false
 		}
 	}
 	return true
 }
 
-func (s internalSelector) Requirements() (Requirements, bool) { return Requirements(s), true }
+func (s *internalSelector) Requirements() (Requirements, bool) {
+	if s == nil {
+		return nil, true
+	}
+	return Requirements(s.reqs), true
+}
 
 // String returns a comma-separated string of all
 // the internalSelector Requirements' human-readable strings.
-func (s internalSelector) String() string {
+func (s *internalSelector) String() string {
+	if s == nil {
+		return ""
+	}
 	var reqs []string
-	for ix := range s {
-		reqs = append(reqs, s[ix].String())
+	for ix := range s.reqs {
+		reqs = append(reqs, s.reqs[ix].String())
 	}
 	return strings.Join(reqs, ",")
 }
 
 // RequiresExactMatch introspects whether a given selector requires a single specific field
 // to be set, and if so returns the value it requires.
-func (s internalSelector) RequiresExactMatch(label string) (value string, found bool) {
-	for ix := range s {
-		if s[ix].key == label {
-			switch s[ix].operator {
+func (s *internalSelector) RequiresExactMatch(label string) (value string, found bool) {
+	if s == nil {
+		return "", false
+	}
+	for ix := range s.reqs {
+		if s.reqs[ix].key == label {
+			switch s.reqs[ix].operator {
 			case selection.Equals, selection.DoubleEquals, selection.In:
-				if len(s[ix].strValues) == 1 {
-					return s[ix].strValues[0], true
+				if len(s.reqs[ix].strValues) == 1 {
+					return s.reqs[ix].strValues[0], true
 				}
 			}
 			return "", false
@@ -689,10 +867,10 @@ func (p *Parser) scan() {
 
 // parse runs the left recursive descending algorithm
 // on input string. It returns a list of Requirement objects.
-func (p *Parser) parse() (internalSelector, error) {
+func (p *Parser) parse() ([]Requirement, error) {
 	p.scan() // init scannedItems
 
-	var requirements internalSelector
+	var requirements []Requirement
 	for {
 		tok, lit := p.lookahead(Values)
 		switch tok {
@@ -908,25 +1086,22 @@ func (p *Parser) parseExactValue() (sets.String, error) {
 //     the KEY exists and can be any VALUE.
 //  5. A requirement with just !KEY requires that the KEY not exist.
 func Parse(selector string, opts ...field.PathOption) (Selector, error) {
-	parsedSelector, err := parse(selector, field.ToPath(opts...))
+	reqs, err := parse(selector, field.ToPath(opts...))
 	if err == nil {
-		return parsedSelector, nil
+		return &internalSelector{reqs: reqs}, nil
 	}
 	return nil, err
 }
 
-// parse parses the string representation of the selector and returns the internalSelector struct.
-// The callers of this method can then decide how to return the internalSelector struct to their
-// callers. This function has two callers now, one returns a Selector interface and the other
-// returns a list of requirements.
-func parse(selector string, path *field.Path) (internalSelector, error) {
+// parse parses the string representation of the selector and returns the sorted requirements.
+func parse(selector string, path *field.Path) ([]Requirement, error) {
 	p := &Parser{l: &Lexer{s: selector, pos: 0}, path: path}
 	items, err := p.parse()
 	if err != nil {
 		return nil, err
 	}
 	sort.Sort(ByKey(items)) // sort to grant determistic parsing
-	return internalSelector(items), err
+	return items, err
 }
 
 func validateLabelKey(k string, path *field.Path) *field.Error {
@@ -956,7 +1131,7 @@ func SelectorFromSet(ls Set) Selector {
 // The Set is validated client-side, which allows to catch errors early.
 func ValidatedSelectorFromSet(ls Set) (Selector, error) {
 	if ls == nil || len(ls) == 0 {
-		return internalSelector{}, nil
+		return sharedEverythingSelector, nil
 	}
 	requirements := make([]Requirement, 0, len(ls))
 	for label, value := range ls {
@@ -968,7 +1143,7 @@ func ValidatedSelectorFromSet(ls Set) (Selector, error) {
 	}
 	// sort to have deterministic string representation
 	sort.Sort(ByKey(requirements))
-	return internalSelector(requirements), nil
+	return &internalSelector{reqs: requirements}, nil
 }
 
 // SelectorFromValidatedSet returns a Selector which will match exactly the given Set.
@@ -978,7 +1153,7 @@ func ValidatedSelectorFromSet(ls Set) (Selector, error) {
 // instead, which does not copy.
 func SelectorFromValidatedSet(ls Set) Selector {
 	if ls == nil || len(ls) == 0 {
-		return internalSelector{}
+		return sharedEverythingSelector
 	}
 	requirements := make([]Requirement, 0, len(ls))
 	for label, value := range ls {
@@ -986,7 +1161,7 @@ func SelectorFromValidatedSet(ls Set) Selector {
 	}
 	// sort to have deterministic string representation
 	sort.Sort(ByKey(requirements))
-	return internalSelector(requirements)
+	return &internalSelector{reqs: requirements}
 }
 
 // ParseToRequirements takes a string representing a selector and returns a list of

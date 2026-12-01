@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/labels/internal/kvec/kv"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -35,6 +36,93 @@ type Labels interface {
 	// Lookup returns the value for the provided label if it exists and whether the provided label exist
 	Lookup(label string) (value string, exists bool)
 }
+
+// kvLabels is an optional capability interface recognized by Selector.Matches
+// to dispatch directly into kvec's signature-gated matcher.
+type kvLabels interface {
+	Labels
+	kvec() *kv.KV
+}
+
+var emptyKV = kv.NewKV(func(yield func(k, v string) bool) {}, 0)
+var emptyKVSet = &KVSet{kv: emptyKV}
+
+// KVSet is an immutable Labels implementation backed by kvec's KV.
+// Build it once for cached or long-lived objects matched against many selectors
+// to enable signature-gated matching through Selector.Matches.
+type KVSet struct {
+	kv *kv.KV
+}
+
+// NewKVSet builds an immutable KVSet from m. Empty and nil maps share a
+// zero-allocation singleton.
+func NewKVSet(m map[string]string) *KVSet {
+	if len(m) == 0 {
+		return emptyKVSet
+	}
+	return &KVSet{
+		kv: kv.NewKV(func(yield func(k, v string) bool) {
+			for k, v := range m {
+				if !yield(k, v) {
+					return
+				}
+			}
+		}, len(m)),
+	}
+}
+
+// Has returns whether the provided label exists in the KVSet.
+func (s *KVSet) Has(label string) bool {
+	if s == nil || s.kv == nil {
+		return false
+	}
+	_, exists := s.kv.Get(label)
+	return exists
+}
+
+// Get returns the value for the provided label, or "" if absent.
+func (s *KVSet) Get(label string) string {
+	if s == nil || s.kv == nil {
+		return ""
+	}
+	val, _ := s.kv.Get(label)
+	return val
+}
+
+// Lookup returns the value for the provided label and whether it exists.
+func (s *KVSet) Lookup(label string) (string, bool) {
+	if s == nil || s.kv == nil {
+		return "", false
+	}
+	return s.kv.Get(label)
+}
+
+func (s *KVSet) kvec() *kv.KV {
+	if s == nil || s.kv == nil {
+		return emptyKV
+	}
+	return s.kv
+}
+
+// Equal reports whether s and other contain the exact same label key/value pairs.
+func (s *KVSet) Equal(other *KVSet) bool {
+	return s.kvec().Equal(other.kvec())
+}
+
+// String returns all labels formatted like Set.String.
+func (s *KVSet) String() string {
+	if s == nil || s.kv == nil || s.kv.Len() == 0 {
+		return ""
+	}
+	pairs := make([]string, 0, s.kv.Len())
+	for k, v := range s.kv.All() {
+		pairs = append(pairs, k+"="+v)
+	}
+	sort.Strings(pairs)
+	return strings.Join(pairs, ",")
+}
+
+var _ kvLabels = (*KVSet)(nil)
 
 // Set is a map of label:value. It implements Labels.
 type Set map[string]string

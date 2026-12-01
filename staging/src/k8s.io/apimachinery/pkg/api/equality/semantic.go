@@ -46,6 +46,9 @@ var Semantic = conversion.EqualitiesOrDie(
 	func(a, b labels.Selector) bool {
 		return a.String() == b.String()
 	},
+	func(a, b labels.KVSet) bool {
+		return a.Equal(&b)
+	},
 	func(a, b fields.Selector) bool {
 		return a.String() == b.String()
 	},
